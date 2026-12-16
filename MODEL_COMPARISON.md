@@ -46,9 +46,10 @@ Results: `20261125T125946Z_2e589288` (ornith),
 `20261126T081603Z_311b6719` (nemotron-3.5-bolt), `20261126T084829Z_831b1296` (gemma4:12b),
 `20261126T101847Z_bc84106b` (ministral-3:3b), `20261207T091523Z_415aeb55` (qwen4:35b-a3b).
 
-Assessment: `gemma4:e4b` is ~5× faster but published a wrong institution foil
-once. Since covers are reviewed before stamping and the watcher is not run
-unattended, `gemma4:e4b` is the configured standard model; `ornith-1.5:9b`
-remains the choice for unattended operation. `nemotron-3.5-bolt:e4b` is
-unusable: it systematically applies the Bergische IHK template to university
-covers, producing constant false work.
+Assessment: `gemma4:e4b` is ~5× faster than the other two, but published a wrong
+institution foil once in the suite, and the same Bergische IHK ↔ Universität
+Wuppertal confusion recurred on real production covers. `ornith-1.5:9b` is
+therefore the configured standard model; `gemma4:12b` (43/46, zero wrong stamps)
+is the closest runner-up. `nemotron-3.5-bolt:e4b` is unusable: it systematically
+applies the Bergische IHK template to university covers, producing constant
+false work.

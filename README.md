@@ -246,13 +246,13 @@ Full-corpus comparison (46 cases, one round each; see
 | `nemotron-3.5-bolt:e4b` | 29/46 | 9.0s | **14 wrong templates** |
 
 `gemma4:e4b` is roughly 5× faster than the other two, but stamped a wrong
-institution on the logo-second-page case. Since covers are reviewed before
-foil-stamping and the watcher is not run unattended, that trade-off is accepted
-and `gemma4:e4b` is the configured standard model. For unattended operation,
-`ornith-1.5:9b` remains the safest choice. `nemotron-3.5-bolt:e4b` is unusable:
-it systematically applies the Bergische IHK template to university covers
-(14 wrong templates in one run). `ministral-3:3b` is safe but too timid: it
-refuses logo-only covers the other models handle.
+institution on the logo-second-page case, and the same Bergische IHK ↔
+Universität Wuppertal confusion recurred on real covers. `ornith-1.5:9b` is
+the configured standard model; `gemma4:12b` is the closest runner-up.
+`nemotron-3.5-bolt:e4b` is unusable: it systematically applies the Bergische
+IHK template to university covers (14 wrong templates in one run).
+`ministral-3:3b` is safe but too timid: it refuses logo-only covers the other
+models handle.
 
 ## Code and dependencies
 
