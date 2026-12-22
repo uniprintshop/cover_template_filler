@@ -63,7 +63,7 @@
   "model": {
     "backend": "ollama",
     "think": false,
-    "name": "ornith-1.5:9b",
+    "name": "gemma4:e4b",
     "host": "http://ollama-box:11434",
     "num_ctx": 16384,
     "keep_alive": "24h",

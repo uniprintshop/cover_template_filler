@@ -32,7 +32,7 @@ from cover_model import (
 )
 from cover_jobs import JobState, RetryableJobError, atomic_write, job_lock, staged_pdf
 from cover_extract import (
-    CoverEvidence, compact_cover, extract_digital, extract_ocr,
+    CoverEvidence, compact_cover, extract_digital, extract_logo_images, extract_ocr,
     extract_page_image_text, get_cover_text, pdf_metadata,
 )
 from cover_config import normalize_config
@@ -57,6 +57,7 @@ except ImportError:
 
 
 LOG = logging.getLogger("thesis-cover")
+DEFAULT_MODEL = "gemma4:e4b"
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +432,11 @@ def author_hints(text: str, meta: dict | None = None) -> list[str]:
 # the cover text (one name block) - close together but in any order. The window
 # keeps this from matching words scattered across two pages.
 _OCR_ALIAS_WINDOW = 400
+_OCR_ALIAS_STOPWORDS = {
+    "a", "am", "an", "and", "as", "at", "by", "da", "de", "den", "der",
+    "des", "die", "do", "du", "e", "en", "for", "fur", "im", "in", "of",
+    "on", "or", "the", "to", "und", "v", "van", "von", "zu",
+}
 
 
 def _first_word_index(word: str, blob: str) -> int:
@@ -452,7 +458,7 @@ def _first_word_index(word: str, blob: str) -> int:
 
 
 def _ocr_alias_in_blob(words: list[str], blob: str) -> bool:
-    sig = list(dict.fromkeys(w for w in words if len(w) >= 4))
+    sig = list(dict.fromkeys(w for w in words if w not in _OCR_ALIAS_STOPWORDS))
     if not sig:
         return False
     if len(sig) == 1:
@@ -560,6 +566,17 @@ def cover_matching_blob(text: str) -> str:
     return "\n".join(line for line, removed in zip(lines, drop) if not removed)
 
 
+def _university_evidence_words(uni: dict) -> set[str]:
+    names = [n for n in (uni.get("templates") or ([uni.get("template")] if uni.get("template") else [])) if n]
+    values = list(uni.get("aliases") or []) + [Path(n).stem for n in names]
+    return {
+        word
+        for value in values
+        for word in re.split(r"[\s,.;:()_\-–—/]+", norm(value))
+        if word
+    }
+
+
 def resolve_university(
     cover_text: str,
     uni_id: str,
@@ -592,43 +609,58 @@ def resolve_university(
     if not names:
         return uni_obj, ["no_template_for_university"], [{"id": uni_id}]
     blob = norm(cover_matching_blob(cover_text))
+    other_words = [
+        _university_evidence_words(other)
+        for other in universities
+        if other.get("id") != uni_id
+    ]
+
+    def alias_matches(alias):
+        if evidence:
+            return any(
+                _alias_in_blob(alias, norm(cover_matching_blob(block.text)),
+                               lenient=block.source != "digital")
+                for block in evidence.blocks
+            )
+        return _alias_in_blob(alias, blob, lenient=lenient)
+
     grounded: list[str] = []
     seen: set[str] = set()
-    # Evidence may come from the foil's filename or from the school's
-    # configured aliases: letterheads often print the institution's formal
-    # name ("... Nordrhein-Westfalen") while the foil is named after its
-    # abbreviation ("HSPV_NRW"). Dedupe case-insensitively so "hspv" (alias)
-    # and "HSPV" (filename) report once.
     candidates = [a for a in (uni_obj.get("aliases") or []) if a]
     for name in names:
-        candidates.extend(distinctive_filename_tokens(name))
+        for token in distinctive_filename_tokens(name):
+            if any(norm(token) in words for words in other_words):
+                continue
+            candidates.append(token)
     for cand in candidates:
         if norm(cand) in seen:
             continue
-        matched = (
-            any(_alias_in_blob(cand, norm(cover_matching_blob(block.text)),
-                               lenient=block.source != "digital") for block in evidence.blocks)
-            if evidence else _alias_in_blob(cand, blob, lenient=lenient)
-        )
-        if matched:
+        if alias_matches(cand):
             seen.add(norm(cand))
             grounded.append(cand)
-    if not grounded:
-        return uni_obj, ["university_not_on_cover"], [{"id": uni_id}]
-    # A shared city is weaker than an explicitly named different institution
-    # in that city. Veto only: the model must still choose the institution.
-    if all(len(norm(c).split()) == 1 for c in grounded):
+
+    conflicting_name = ""
+    if not grounded or all(len(norm(c).split()) == 1 for c in grounded):
         for other in universities:
             if other.get("id") == uni_id:
                 continue
             for alias in other.get("aliases", []):
                 words = norm(alias).split()
-                if len(words) < 2 or not any(norm(c) in words for c in grounded):
+                if len(words) < 2:
                     continue
-                matches = any(_alias_in_blob(alias, norm(cover_matching_blob(b.text)),
-                                            lenient=b.source != "digital") for b in evidence.blocks) if evidence else _alias_in_blob(alias, blob, lenient=lenient)
-                if matches:
-                    return uni_obj, ["university_not_on_cover"], [{"id": uni_id, "conflicting_name": alias}]
+                if grounded and not any(norm(c) in words for c in grounded):
+                    continue
+                if alias_matches(alias):
+                    conflicting_name = alias
+                    break
+            if conflicting_name:
+                break
+    if conflicting_name:
+        return uni_obj, ["university_not_on_cover", "university_conflicting_name"], [
+            {"id": uni_id, "conflicting_name": conflicting_name}
+        ]
+    if not grounded:
+        return uni_obj, ["university_not_on_cover"], [{"id": uni_id}]
     return uni_obj, [], [{"id": uni_id, "template": uni_obj.get("template", ""), "grounded_on": grounded}]
 
 
@@ -793,6 +825,12 @@ Rules:
 # Keep the model's menu in sync with DEGREE_ALLOWED automatically.
 SYSTEM = SYSTEM.replace("__DEGREE_OPTIONS__", _DEGREE_OPTIONS)
 
+VISION_SYSTEM = """You identify the institution shown in a thesis-cover logo crop.
+Reply with ONLY a JSON object, no markdown:
+{"university":"","institution_status":"identified|ambiguous|not_found"}
+Choose an exact id from the UNIVERSITIES list in the user message. Inspect the image visually and match the complete institution name, not a shared word or city. Identify only the institution shown in this crop; do not infer an awarding role. Use "ambiguous" if multiple institutions are equally plausible and "not_found" if none is identifiable.
+"""
+
 
 def model_think_value(mcfg: dict) -> bool | str:
     """Ollama `think`: False disables reasoning; 'low'/'medium'/'high' if supported."""
@@ -823,6 +861,7 @@ def call_ollama(
     num_thread: int | None = None,
     keep_alive: str = "30m",
     warmup_only: bool = False,
+    images: list[str] | None = None,
 ) -> str:
     options = {"temperature": 0.0, "num_predict": num_predict, "num_ctx": num_ctx}
     if num_thread:
@@ -830,6 +869,9 @@ def call_ollama(
         # explicit setting on the CPU inference box. Keep it constant across
         # calls: changing it invalidates Ollama's prompt KV cache.
         options["num_thread"] = int(num_thread)
+    user_message = {"role": "user", "content": user}
+    if images:
+        user_message["images"] = images
     payload = {
         "model": model,
         "stream": False,
@@ -838,7 +880,7 @@ def call_ollama(
         "options": options,
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": user},
+            user_message,
         ],
     }
     if json_mode:
@@ -875,7 +917,7 @@ def warmup_model(cfg: dict) -> None:
         return
     try:
         call_ollama(
-            mcfg.get("name", "qwen3:8b"),
+            mcfg.get("name", DEFAULT_MODEL),
             SYSTEM,
             f'UNIVERSITIES (choose exactly one id - the awarding institution - or ""):\n{_university_catalog(cfg.get("universities", []))}\nCOVER_TEXT:\nWarmup',
             mcfg.get("host", "http://[IP_ADDRESS]:11434"),
@@ -910,7 +952,7 @@ def unload_model(cfg: dict) -> None:
         return
     try:
         call_ollama(
-            mcfg.get("name", "qwen3:8b"),
+            mcfg.get("name", DEFAULT_MODEL),
             "",
             "Unload",
             mcfg.get("host", "http://[IP_ADDRESS]:11434"),
@@ -1155,7 +1197,7 @@ def _model_fields(cover_text: str, meta: dict, cfg: dict, universities: list[dic
     try:
         if backend == "ollama":
             raw = call_ollama(
-                mcfg.get("name", "qwen3:8b"),
+                mcfg.get("name", DEFAULT_MODEL),
                 SYSTEM,
                 user,
                 mcfg.get("host", "http://[IP_ADDRESS]:11434"),
@@ -1167,7 +1209,7 @@ def _model_fields(cover_text: str, meta: dict, cfg: dict, universities: list[dic
             )
         else:
             raw = call_openai(
-                mcfg.get("name", "qwen3:8b"),
+                mcfg.get("name", DEFAULT_MODEL),
                 SYSTEM,
                 user,
                 mcfg.get("openai_base", "http://[IP_ADDRESS]:1234/v1"),
@@ -1299,11 +1341,21 @@ def extract_fields(cover_text: str, meta: dict, cfg: dict, lenient: bool = False
     if "university_ambiguous" in risks:
         institution_notes.append("Awarding institution is ambiguous; review the original cover before stamping.")
     if "university_not_on_cover" in risks:
-        institution_notes.append(
-            f"The model identified '{uni_id}', but no configured name evidence "
-            "appears on the cover - not stamped. Check the cover, or fix "
-            f"the '{uni_id}' entry's template in config.json."
+        conflicting_name = next(
+            (match.get("conflicting_name") for match in uni_matches if match.get("conflicting_name")),
+            "",
         )
+        if conflicting_name:
+            institution_notes.append(
+                f"The model identified '{uni_id}', but the cover explicitly names "
+                f"'{conflicting_name}'. Not stamped; review the awarding institution."
+            )
+        else:
+            institution_notes.append(
+                f"The model identified '{uni_id}', but no configured name evidence "
+                "appears on the cover - not stamped. Check the cover, or fix "
+                f"the '{uni_id}' entry's template in config.json."
+            )
     unknown_id = next((r for r in risks if r.startswith("university_id_not_in_catalog")), None)
     if unknown_id:
         institution_notes.append(
@@ -1369,13 +1421,115 @@ def _institution_unresolved(risks: list[str]) -> bool:
     named none, named one not in the catalog, or named one with no matching
     trace. These are exactly the cases a second OCR read can still rescue (a
     name that only a rendered banner/logo carries, not the text layer)."""
-    if "university_ambiguous" in risks or any(r.startswith("model_") for r in risks):
+    if "university_ambiguous" in risks or "university_conflicting_name" in risks or any(r.startswith("model_") for r in risks):
         return False
     return any(
         r in ("no_university_on_cover", "university_not_on_cover")
         or r.startswith("university_id_not_in_catalog:")
         for r in risks
     )
+
+
+def _institution_needs_vision(risks: list[str]) -> bool:
+    return _institution_unresolved(risks) or "university_conflicting_name" in risks
+
+
+def _rescue_university_from_vision(pdf_path: Path, cover_text: str, cfg: dict, fields: dict) -> tuple[dict, bool]:
+    mcfg = cfg.get("model", {})
+    if mcfg.get("backend", "ollama") != "ollama":
+        return fields, False
+    started = time.monotonic()
+    logos = extract_logo_images(pdf_path, 2, cfg)
+    if not logos:
+        return fields, False
+    fields["vision_escalated"] = True
+    fields.setdefault("extraction_timings", {})["vision_seconds"] = time.monotonic() - started
+    answers = []
+    try:
+        for logo in logos:
+            user = (
+                f"UNIVERSITIES:\n{_university_catalog(cfg.get('universities', []))}\n"
+                f"Identify the institution in the attached logo crop from page {logo.page} ({logo.region})."
+            )
+            raw = call_ollama(
+                mcfg.get("name", DEFAULT_MODEL),
+                VISION_SYSTEM,
+                user,
+                mcfg.get("host", "http://[IP_ADDRESS]:11434"),
+                int(mcfg.get("timeout", 180)),
+                think=model_think_value(mcfg),
+                num_ctx=int(mcfg.get("num_ctx", 8192)),
+                num_thread=mcfg.get("num_thread") or None,
+                keep_alive=str(mcfg.get("keep_alive", "30m")),
+                num_predict=100,
+                images=[logo.data],
+            )
+            answer = parse_json_object(raw)
+            uid = answer.get("university") if isinstance(answer, dict) else None
+            status = answer.get("institution_status") if isinstance(answer, dict) else None
+            if not isinstance(uid, str) or status not in {"identified", "ambiguous", "not_found"}:
+                raise InvalidModelResponse("Invalid logo vision institution response")
+            answers.append({
+                "page": logo.page,
+                "region": logo.region,
+                "university": uid.strip(),
+                "institution_status": status,
+            })
+    except (ModelError, ValueError, TypeError, KeyError) as exc:
+        LOG.warning("Logo-only vision read failed: %s", exc)
+        previous = list(fields.get("institution_notes") or [])
+        set_institution_notes(fields, previous + ["Logo-only vision was unavailable; the original review decision was retained."])
+        fields["ok_to_stamp"] = False
+        fields.setdefault("extraction_timings", {})["vision_seconds"] = time.monotonic() - started
+        return fields, True
+
+    fields["vision_model_raw"] = answers
+    fields.setdefault("extraction_timings", {})["vision_seconds"] = time.monotonic() - started
+    identified = [a for a in answers if a["institution_status"] == "identified" and a["university"]]
+    ids = {a["university"] for a in identified}
+    previous_notes = list(fields.get("institution_notes") or [])
+    if len(identified) != len(answers) or len(ids) != 1:
+        if len(ids) > 1 or any(a["institution_status"] == "ambiguous" for a in answers):
+            fields["risks"] = list(dict.fromkeys(fields.get("risks", []) + ["university_ambiguous"]))
+            fields["university_id"] = ""
+        set_institution_notes(fields, previous_notes + [
+            "The logo-only vision reads did not identify one consistent institution; nothing was stamped."
+        ])
+        fields["ok_to_stamp"] = False
+        return fields, True
+
+    uid = next(iter(ids))
+    uni, ur, uni_matches = resolve_university(
+        cover_text,
+        uid,
+        cfg.get("universities", []),
+        Path(cfg["templates_dir"]) if cfg.get("templates_dir") else None,
+        evidence=cfg.get("_evidence"),
+    )
+    if uni is not None and not ur:
+        blocked = {
+            "no_university_on_cover", "university_not_on_cover",
+            "university_conflicting_name", "university_ambiguous",
+        }
+        fields["risks"] = [
+            r for r in fields.get("risks", [])
+            if r not in blocked and not r.startswith("university_id_not_in_catalog:")
+        ]
+        previous = fields.get("university_raw") or ""
+        fields["university_id"] = uni["id"]
+        fields["university_raw"] = uid
+        fields["university_matches"] = uni_matches
+        action = "corrected" if previous and previous != uid else "recovered"
+        set_institution_notes(fields, [
+            f"Logo-only vision {action} the institution as '{uid}'; the pick was confirmed against the original cover evidence."
+        ])
+    else:
+        fields["risks"] = list(dict.fromkeys(fields.get("risks", []) + ur))
+        set_institution_notes(fields, previous_notes + [
+            f"Logo-only vision named '{uid}', but that pick could not be confirmed against the original cover evidence; nothing was stamped."
+        ])
+    fields["ok_to_stamp"] = can_stamp(fields)
+    return fields, True
 
 
 def _rescue_university_from_ocr(pdf_path: Path, meta: dict, cfg: dict, fields: dict) -> tuple[dict, bool]:
@@ -1394,6 +1548,9 @@ def _rescue_university_from_ocr(pdf_path: Path, meta: dict, cfg: dict, fields: d
     """
     universities = cfg.get("universities", [])
     templates_dir = Path(cfg["templates_dir"]) if cfg.get("templates_dir") else None
+    if "university_conflicting_name" in fields.get("risks", []):
+        fields["ok_to_stamp"] = False
+        return fields, False
     ocr_started = time.monotonic()
     try:
         ocr_result = extract_ocr(
@@ -1759,6 +1916,8 @@ def write_fail_report(
                 "risks",
                 "ok_to_stamp",
                 "model_raw",
+                "vision_model_raw",
+                "vision_escalated",
             )
             if fields
         },
@@ -1978,6 +2137,19 @@ def _prepare_pdf(pdf_path: Path, cfg: dict, ctx: dict) -> tuple[dict, str, float
         raise ModelUnavailable(fields["model_outcome"]["error"])
     if "model_invalid_response" in fields.get("risks", []):
         raise InvalidModelResponse(fields["model_outcome"]["error"])
+
+    if source.startswith("digital") and _institution_needs_vision(fields.get("risks", [])):
+        LOG.info("Institution is missing or disputed - escalating to logo-only vision")
+        t_vision0 = time.monotonic()
+        fields, vision_tried = _rescue_university_from_vision(pdf_path, text, cfg, fields)
+        t_model += time.monotonic() - t_vision0
+        ctx["fields"] = fields
+        if vision_tried:
+            source += "+vision"
+            ctx["source"] = source
+            LOG.info("Cover text source now=%s", source)
+            if fields.get("risks"):
+                LOG.warning("Risks after logo vision: %s  ok_to_stamp=%s", fields["risks"], fields["ok_to_stamp"])
 
     # The digital layer can carry the typed fields (author/title/year) yet name
     # no institution - the school name often lives only in a raster banner the

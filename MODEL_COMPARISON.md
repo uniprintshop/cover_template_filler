@@ -35,7 +35,8 @@ Key findings:
 |---|---:|---:|---:|---:|---|
 | `ornith-1.5:9b` | 44/46 | 16.2s | ~32s | 0 | 2 safe refusals (small wordmark, symbol-only) |
 | `mimo-v2.6:9b` | 42/46 | 16.0s | 33.3s | 2 field mismatches | wrong degree (`30_generic_degree`), wrong title on rotated page (`45`); same 2 safe refusals |
-| `gemma4:e4b` | 42/46 | **3.1s** | 7.1s | 1 wrong template + 1 field mismatch | stamped `bergische-ihk` instead of `wuppertal` (`10_logo_second_page`); same rotated-page title miss; same 2 safe refusals |
+| `gemma4:e4b` (before logo vision) | 42/46 | **3.1s** | 7.1s | 1 wrong template + 1 field mismatch | stamped `bergische-ihk` instead of `wuppertal` (`10_logo_second_page`); same rotated-page title miss; same 2 safe refusals |
+| `gemma4:e4b` + logo vision (current default) | 43/46 | **3.1s** | 17.2s | **0** | 2 safe refusals + 1 rotated-page field mismatch; former IHK/Wuppertal error corrected |
 | `gemma4:12b` | 43/46 | 14.0s | 27.5s | **0** | 1 field mismatch (`32_no_title`); same 2 safe refusals. Zero wrong stamps — ornith-level safety |
 | `qwen4:35b-a3b` | 42/46 | 15.7s | 31.9s | **0** | 3 safe refusals (universal two + `39_landscape_cover`), 1 field mismatch (`32_no_title`, same as gemma4:12b). 37 GB model |
 | `ministral-3:3b` | 39/46 | 5.9s | 12.8s | **0** | safe but over-refuses: 6 safe refusals, including logo-only covers the others handled (`06`, `12`, `15`, `42`); 1 field mismatch (`41_long_wrapped_title`) |
@@ -44,12 +45,13 @@ Key findings:
 Results: `20261125T125946Z_2e589288` (ornith),
 `20261125T150855Z_83d010c3` (mimo-v2.6), `20261125T154616Z_1bb7461e` (gemma4:e4b),
 `20261126T081603Z_311b6719` (nemotron-3.5-bolt), `20261126T084829Z_831b1296` (gemma4:12b),
-`20261126T101847Z_bc84106b` (ministral-3:3b), `20261207T091523Z_415aeb55` (qwen4:35b-a3b).
+`20261126T101847Z_bc84106b` (ministral-3:3b), `20261207T091523Z_415aeb55` (qwen4:35b-a3b),
+`20261222T103633Z_0581603d` (gemma4:e4b with logo vision).
 
-Assessment: `gemma4:e4b` is ~5× faster than the other two, but published a wrong
-institution foil once in the suite, and the same Bergische IHK ↔ Universität
-Wuppertal confusion recurred on real production covers. `ornith-1.5:9b` is
-therefore the configured standard model; `gemma4:12b` (43/46, zero wrong stamps)
-is the closest runner-up. `nemotron-3.5-bolt:e4b` is unusable: it systematically
-applies the Bergische IHK template to university covers, producing constant
-false work.
+Assessment: before logo vision, `gemma4:e4b` published a wrong institution foil
+once in the suite, and the same Bergische IHK ↔ Universität Wuppertal confusion
+recurred on real production covers. The current default is `gemma4:e4b` with
+logo-only vision and conflict validation: 43/46, zero wrong stamps, median
+3.146s. `ornith-1.5:9b` also passed 44/46 with logo vision and zero wrong stamps.
+`nemotron-3.5-bolt:e4b` is unusable: it systematically applies the Bergische IHK
+template to university covers, producing constant false work.

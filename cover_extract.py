@@ -1,5 +1,6 @@
 """Page-aware PDF extraction with bounded OCR and source provenance."""
 
+import base64
 import hashlib
 import io
 import logging
@@ -23,6 +24,13 @@ class EvidenceBlock:
     source: str
     text: str
     region: str = ""
+
+
+@dataclass(frozen=True)
+class LogoImage:
+    page: int
+    region: str
+    data: str
 
 
 @dataclass
@@ -118,6 +126,24 @@ def _digital_pages(path, pages):
         return blocks
 
 
+def _image_positions(path, pages):
+    positions = {}
+    try:
+        with pdfplumber.open(str(path)) as pdf:
+            for number, page in enumerate(pdf.pages[:pages], 1):
+                for image in page.images:
+                    center = (image["top"] + image["bottom"]) / 2 / page.height
+                    region = "upper" if center < .4 else "lower" if center > .6 else "middle"
+                    key = (number, image["name"])
+                    if key in positions and positions[key] != region + " image":
+                        positions[key] = "position unknown"
+                    else:
+                        positions[key] = region + " image"
+    except Exception as exc:
+        LOG.debug("Image positions unavailable: %s", exc)
+    return positions
+
+
 def _image_blocks(path, pages, cfg, reader=None):
     blocks = []
     deadline = time.monotonic() + float(cfg.get("ocr_budget_seconds", 20))
@@ -127,20 +153,7 @@ def _image_blocks(path, pages, cfg, reader=None):
     attempted = 0
     try:
         reader = reader or PdfReader(str(path))
-        positions = {}
-        try:
-            with pdfplumber.open(str(path)) as pdf:
-                for number, page in enumerate(pdf.pages[:pages], 1):
-                    for image in page.images:
-                        center = (image["top"] + image["bottom"]) / 2 / page.height
-                        region = "upper" if center < .4 else "lower" if center > .6 else "middle"
-                        key = (number, image["name"])
-                        if key in positions and positions[key] != region + " image":
-                            positions[key] = "position unknown"
-                        else:
-                            positions[key] = region + " image"
-        except Exception as exc:
-            LOG.debug("Image positions unavailable: %s", exc)
+        positions = _image_positions(path, pages)
         for number, page in enumerate(reader.pages[:pages], 1):
             for entry in page.images:
                 remaining = deadline - time.monotonic()
@@ -172,6 +185,48 @@ def _image_blocks(path, pages, cfg, reader=None):
     except Exception as exc:
         LOG.warning("Embedded-image extraction unavailable: %s", exc)
     return blocks
+
+
+def extract_logo_images(pdf_path: Path, pages=2, cfg=None) -> list[LogoImage]:
+    cfg = cfg or {}
+    deadline = time.monotonic() + float(cfg.get("ocr_budget_seconds", 20))
+    max_images = int(cfg.get("vision_logo_limit", 2))
+    edge = int(cfg.get("vision_logo_max_edge", 1600))
+    seen = set()
+    attempted = 0
+    result = []
+    try:
+        reader = PdfReader(str(pdf_path))
+        positions = _image_positions(pdf_path, pages)
+        for number, page in enumerate(reader.pages[:pages], 1):
+            for entry in page.images:
+                if time.monotonic() >= deadline:
+                    LOG.info("Logo vision skipped: extraction budget exceeded")
+                    return []
+                data = entry.data
+                digest = hashlib.sha256(data).digest()
+                if digest in seen:
+                    continue
+                try:
+                    with Image.open(io.BytesIO(data)) as image:
+                        if image.width < 60 or image.height < 15:
+                            continue
+                        attempted += 1
+                        if attempted > max_images:
+                            LOG.info("Logo vision skipped: more than %d unique images", max_images)
+                            return []
+                        image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+                        buffer = io.BytesIO()
+                        image.convert("RGB").save(buffer, format="JPEG", quality=92)
+                    seen.add(digest)
+                    region = positions.get((number, Path(getattr(entry, "name", "")).stem), "position unknown")
+                    result.append(LogoImage(number, region, base64.b64encode(buffer.getvalue()).decode("ascii")))
+                except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                    LOG.warning("Skipping unreadable logo image on page %s: %s", number, exc)
+    except Exception as exc:
+        LOG.warning("Logo vision extraction unavailable: %s", exc)
+        return []
+    return result
 
 
 def extract_page_image_text(pdf_path: Path, pages=2, cfg=None) -> str:

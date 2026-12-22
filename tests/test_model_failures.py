@@ -62,6 +62,21 @@ class ModelFailureTests(unittest.TestCase):
             with self.assertRaises(model.InvalidModelResponse):
                 w.call_ollama("test", "system", "extraction", "http://model", 1)
 
+    def test_ollama_attaches_logo_images_to_the_user_message(self):
+        with patch.object(model.urllib.request, "urlopen") as opened:
+            opened.return_value.__enter__.return_value.read.return_value = (
+                b'{"message":{"content":"{\\"university\\":\\"wuppertal\\"}"},"done_reason":"stop"}'
+            )
+            w.call_ollama("test", "system", "catalog", "http://model", 1, images=["aW1hZ2U="])
+        payload = json.loads(opened.call_args.args[0].data)
+        self.assertEqual(payload["messages"][1]["images"], ["aW1hZ2U="])
+        self.assertEqual(payload["messages"][1]["content"], "catalog")
+
+    def test_script_default_model_matches_the_example_config(self):
+        example = json.loads((Path(__file__).resolve().parents[1] / "config.example.json").read_text())
+        self.assertEqual(w.DEFAULT_MODEL, "gemma4:e4b")
+        self.assertEqual(example["model"]["name"], w.DEFAULT_MODEL)
+
     def test_catalog_precedes_changing_document_data(self):
         with patch.object(w, "call_ollama", return_value='{"university":"test"}') as call:
             w._model_fields("Cover", {}, {"model": {"backend": "ollama"}},

@@ -298,6 +298,35 @@ class TemplateSelectionTests(unittest.TestCase):
         modified = [u for u in self.universities if u["id"] != "hspv-nrw"] + [bare]
         self.assertNotIn("hspv-nrw", watcher._university_catalog(modified))
 
+    def test_shared_filename_token_alone_does_not_ground_institution(self):
+        cover = "Bergische\nDilara Tanriverdi\n2026\n"
+        fields = self._fields_with_model(cover, {"university": "bergische-ihk"})
+        self.assertIn("university_not_on_cover", fields["risks"])
+
+    def test_shared_filename_token_does_not_ground_different_institution(self):
+        cover = "BERGISCHE\nUNIVERSITAT\nWUPPERTAL\nDilara Tanriverdi\n2026\n"
+        fields = self._fields_with_model(cover, {"university": "bergische-ihk"})
+        self.assertIn("university_not_on_cover", fields["risks"])
+        self.assertIn("university_conflicting_name", fields["risks"])
+        self.assertFalse(fields["ok_to_stamp"])
+        self.assertEqual(
+            fields["university_matches"][0].get("conflicting_name"),
+            "universität wuppertal",
+        )
+        self.assertIn("cover explicitly names 'universität wuppertal'", " ".join(fields["notes"]))
+
+    def test_lenient_matcher_preserves_short_alias_tokens(self):
+        self.assertFalse(
+            watcher._alias_in_blob(
+                "bergische ihk", "bergische universitat wuppertal", lenient=True
+            )
+        )
+        self.assertTrue(
+            watcher._alias_in_blob("bergische ihk", "ihk bergische", lenient=True)
+        )
+        self.assertTrue(watcher._alias_in_blob("th köln", "koln th", lenient=True))
+        self.assertFalse(watcher._alias_in_blob("th köln", "koln", lenient=True))
+
     # --- OCR escalation: institution only in a rendered banner ----------------
 
     def test_lenient_matcher_accepts_scrambled_ocr_order(self):

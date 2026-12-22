@@ -29,8 +29,10 @@ def normalize_config(data: dict, base: Path) -> dict:
         "ocr_render_timeout_seconds": (15, .1, 300), "watch_settle_seconds": (1.5, .1, 60),
         "watch_rescan_interval": (60, 0, 86400), "watch_poll_interval": (5, .1, 3600),
         "retry_seconds": (60, .1, 86400), "watch_queue_limit": (256, 1, 10000),
+        "vision_logo_limit": (2, 1, 12), "vision_logo_max_edge": (1600, 400, 2048),
     }
-    integer_keys = {"ocr_min_chars", "ocr_dpi", "ocr_image_max_edge", "ocr_image_limit", "watch_queue_limit"}
+    integer_keys = {"ocr_min_chars", "ocr_dpi", "ocr_image_max_edge", "ocr_image_limit", "watch_queue_limit",
+                    "vision_logo_limit", "vision_logo_max_edge"}
     for key, (default, low, high) in numbers.items():
         value = cfg.setdefault(key, default)
         if (isinstance(value, bool) or not isinstance(value, (int, float))

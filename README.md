@@ -89,7 +89,7 @@ The `model` block selects the backend with `"backend"`. The default is the
 local `"ollama"` backend; no API key is involved.
 
 - `"ollama"` (default) — a local model on the LAN. Set `name`
-  (e.g. `ornith-1.5:9b`) and `host` (e.g. `http://ollama-box:11434`);
+  (e.g. `gemma4:e4b`) and `host` (e.g. `http://ollama-box:11434`);
   optionally `num_ctx`, `keep_alive` (e.g. `"24h"` keeps the model resident
   so each PDF is fast). Ollama must already be running on that host. Point
   `host` at a name (not a bare IP) resolved via an `/etc/hosts` entry, so a
@@ -218,6 +218,15 @@ With the current safeguards (`ornith-1.5:9b`, one full-corpus round):
   [`RELIABILITY_IMPROVEMENTS.md`](RELIABILITY_IMPROVEMENTS.md) and
   [`RELIABILITY_BASELINE.md`](RELIABILITY_BASELINE.md).
 
+### Current default verification (2026-12-22)
+
+With logo-only vision and the current `gemma4:e4b` default:
+
+- **43/46 correct outcomes**, zero wrong templates and zero unsafe stamps;
+  median 3.146s, p95 17.172s.
+- The remaining cases are two safe refusals and one rotated-page field mismatch.
+- The former logo-second-page IHK/Wuppertal error is corrected by logo vision.
+
 Small-model comparison (six mixed cases, one round each; see
 [`MODEL_COMPARISON.md`](MODEL_COMPARISON.md)):
 
@@ -229,8 +238,8 @@ Small-model comparison (six mixed cases, one round each; see
 | `bonsai-2:4b` | 1/6 | 28.9s | Slowest; published wrong fields (dangerous) |
 | `lfm3:1.7b` | 2/6 | 7.4s | Fastest; frequent wrong refusals |
 
-The validation guards prevented every wrong-foil stamp on all models.
-`ornith-1.5:9b` and `mimo-v2.6:9b` are the recommended models.
+The validation guards prevented every wrong-foil stamp on all models in that
+earlier round. `ornith-1.5:9b` and `mimo-v2.6:9b` handled the full workload.
 
 Full-corpus comparison (46 cases, one round each; see
 [`MODEL_COMPARISON.md`](MODEL_COMPARISON.md) for details):
@@ -241,14 +250,16 @@ Full-corpus comparison (46 cases, one round each; see
 | `gemma4:12b` | 43/46 | 14.0s | 0 |
 | `mimo-v2.6:9b` | 42/46 | 16.0s | 2 field mismatches |
 | `qwen4:35b-a3b` | 42/46 | 15.7s | 0 |
-| `gemma4:e4b` | 42/46 | **3.1s** | 1 wrong template + 1 field mismatch |
+| `gemma4:e4b` (before logo vision) | 42/46 | **3.1s** | 1 wrong template + 1 field mismatch |
+| `gemma4:e4b` + logo vision (current) | 43/46 | **3.1s** | 0 |
 | `ministral-3:3b` | 39/46 | 5.9s | 0 (but 6 wrong refusals) |
 | `nemotron-3.5-bolt:e4b` | 29/46 | 9.0s | **14 wrong templates** |
 
-`gemma4:e4b` is roughly 5× faster than the other two, but stamped a wrong
-institution on the logo-second-page case, and the same Bergische IHK ↔
-Universität Wuppertal confusion recurred on real covers. `ornith-1.5:9b` is
-the configured standard model; `gemma4:12b` is the closest runner-up.
+`gemma4:e4b` previously stamped a wrong institution on the logo-second-page
+case, and the same Bergische IHK ↔ Universität Wuppertal confusion recurred on
+real covers. Logo-only vision now corrects that case; the current default is
+`gemma4:e4b` with vision and conflict validation (43/46, zero wrong stamps).
+`ornith-1.5:9b` also passed 44/46 with logo vision and zero wrong stamps.
 `nemotron-3.5-bolt:e4b` is unusable: it systematically applies the Bergische
 IHK template to university covers (14 wrong templates in one run).
 `ministral-3:3b` is safe but too timid: it refuses logo-only covers the other

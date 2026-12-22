@@ -1,3 +1,4 @@
+import base64
 import io
 import unittest
 from pathlib import Path
@@ -33,6 +34,26 @@ class ExtractionTests(unittest.TestCase):
             e._image_blocks(Path("cover.pdf"), 2, {"ocr_image_limit": 1, "ocr_timeout_seconds": 2}, reader)
         self.assertEqual(ocr.call_count, 1)
         self.assertLessEqual(ocr.call_args.args[2], 2)
+
+    def test_logo_images_are_deduplicated_and_encoded(self):
+        image = self.image()
+        reader = SimpleNamespace(pages=[SimpleNamespace(images=[image]), SimpleNamespace(images=[image])])
+        with patch.object(e, "PdfReader", return_value=reader), patch.object(e, "_image_positions", return_value={}):
+            logos = e.extract_logo_images(Path("cover.pdf"), 2, {})
+        self.assertEqual(len(logos), 1)
+        self.assertEqual(logos[0].page, 1)
+        with Image.open(io.BytesIO(base64.b64decode(logos[0].data))) as decoded:
+            self.assertEqual(decoded.size, (200, 50))
+
+    def test_logo_vision_skips_images_above_its_limit(self):
+        first = self.image()
+        stream = io.BytesIO()
+        Image.new("RGB", (200, 50), "black").save(stream, "PNG")
+        second = SimpleNamespace(data=stream.getvalue())
+        reader = SimpleNamespace(pages=[SimpleNamespace(images=[first, second])])
+        with patch.object(e, "PdfReader", return_value=reader), patch.object(e, "_image_positions", return_value={}):
+            logos = e.extract_logo_images(Path("cover.pdf"), 2, {"vision_logo_limit": 1})
+        self.assertEqual(logos, [])
 
     def test_prompt_reserves_space_for_digital_fields(self):
         evidence = e.CoverEvidence([
